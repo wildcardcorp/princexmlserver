@@ -1,46 +1,88 @@
-FROM python:3.9-bullseye AS builder
+ARG UBI_PYTHON_IMAGE=registry.access.redhat.com/ubi10/python-312-minimal@sha256:197e8170da0b14d401963758cbfee795f5941af01ba8976061b41fea226ca17c
+ARG UV_IMAGE=ghcr.io/astral-sh/uv@sha256:0d127b3a7049b879a6e18a79c7f33fea59aa83c226464248f89cfb716a6b96f5
 
-WORKDIR /usr/src/app/
+FROM ${UV_IMAGE} AS uv
 
-COPY . .
+FROM ${UBI_PYTHON_IMAGE} AS builder
 
-# Pyramid 2.0 imports pkg_resources. Setuptools 81+ removed that module.
-RUN pip3 install --upgrade "setuptools==80.9.0" pip wheel \
-    && python setup.py bdist_wheel
+WORKDIR /opt/app-root/src
+
+COPY --from=uv /uv /uvx /bin/
+COPY --chown=1001:0 pyproject.toml uv.lock README.md LICENSE.txt ./
+COPY --chown=1001:0 src ./src
+
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=0
+
+RUN uv sync --locked --no-dev --no-editable
 
 
-FROM python:3.9-bullseye
+FROM builder AS test-builder
 
-ENV DEBIAN_FRONTEND="noninteractive"
-RUN apt-get update \
-    && apt-get install apt-utils -y \
-    && apt-get upgrade -y \
-    && apt-get install -y xfonts-utils \
-        cabextract curl wget \
-        libfontconfig1 libxml2 libtiff5 \
-        libart-2.0-2 libjpeg62 libgif7 \
-        liblcms2-2 libwebpdemux2 \
-        gsfonts libcurl4 \
-        git build-essential libssl-dev zlib1g-dev libbz2-dev \
-        libreadline-dev libsqlite3-dev llvm libncurses5-dev libncursesw5-dev \
-        xz-utils tk-dev libffi-dev liblzma-dev
+COPY --chown=1001:0 tests ./tests
+RUN uv sync --locked --group dev --no-editable
 
-RUN curl -o ttf.deb http://ftp.us.debian.org/debian/pool/contrib/m/msttcorefonts/ttf-mscorefonts-installer_3.8.1_all.deb
-RUN dpkg -i ttf.deb
 
-RUN curl -o prince.deb https://www.princexml.com/download/prince_15-1_debian11_amd64.deb
-RUN dpkg -i prince.deb
+FROM ${UBI_PYTHON_IMAGE} AS runtime-base
 
-WORKDIR /usr/src/app
+ARG PRINCE_VERSION=16.2
+ARG PRINCE_RPM_URL=https://www.princexml.com/download/prince-16.2-1.almalinux10.x86_64.rpm
+ARG PRINCE_RPM_SHA256=d6506343044d88a6246067ac3550a14391c6baa35c289c034385ab7fdf6c8218
 
-RUN pip3 install --upgrade "setuptools==80.9.0" pip wheel \
-    && python3 -c "import pkg_resources"
+USER 0
 
-COPY --from=builder /usr/src/app/dist/*.whl /usr/src/
+RUN microdnf install -y --setopt=install_weak_deps=0 \
+        dejavu-sans-fonts \
+        dejavu-sans-mono-fonts \
+        dejavu-serif-fonts \
+        fontconfig \
+        freetype \
+        giflib \
+        lcms2 \
+        libjpeg-turbo \
+        libpng \
+        libtiff \
+        libwebp \
+        libxml2 \
+        openssl-libs \
+    && python3 -c "import urllib.request; urllib.request.urlretrieve('${PRINCE_RPM_URL}', '/tmp/prince.rpm')" \
+    && echo "${PRINCE_RPM_SHA256}  /tmp/prince.rpm" | sha256sum -c - \
+    && rpm -Uvh /tmp/prince.rpm \
+    && test "$(prince --version | awk 'NR == 1 {print $2}')" = "${PRINCE_VERSION}" \
+    && microdnf clean all \
+    && rm -rf /tmp/prince.rpm /var/cache/dnf
+
+WORKDIR /opt/app-root/src
+
 COPY docker.ini .
-COPY requirements.txt .
-RUN pip3 install -r requirements.txt
-RUN pip3 install /usr/src/*.whl
+
+
+FROM runtime-base AS test
+
+COPY --from=uv /uv /uvx /bin/
+COPY --from=test-builder --chown=1001:0 /opt/app-root/src/.venv .venv
+COPY --from=test-builder --chown=1001:0 /opt/app-root/src/tests tests
+
+ENV PATH="/opt/app-root/src/.venv/bin:${PATH}" \
+    UV_PYTHON_DOWNLOADS=0
+
+USER 1001
+
+CMD ["pytest", "--cov=princexmlserver"]
+
+
+FROM runtime-base AS production
+
+COPY --from=builder --chown=1001:0 /opt/app-root/src/.venv .venv
+
+ENV PATH="/opt/app-root/src/.venv/bin:${PATH}"
+
+USER 1001
 
 EXPOSE 6543
-CMD ["pserve", "/usr/src/app/docker.ini", "use_redis=false", "redis_host=localhost", "log_level=INFO"]
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6543/healthz', timeout=3).read()" || exit 1
+
+CMD ["pserve", "/opt/app-root/src/docker.ini", "use_redis=false", "redis_host=localhost", "log_level=INFO"]
