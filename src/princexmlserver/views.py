@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 import json
 import logging
 from statistics import mean
+import subprocess
 import time
 
+from pydantic import ValidationError
 from princexmlserver.converter import prince
+from princexmlserver.schemas import ConvertRequest
 from pyramid.httpexceptions import HTTPBadRequest, HTTPInternalServerError
 from pyramid.response import Response
 from pyramid.view import view_config
@@ -29,7 +32,42 @@ logger = logging.getLogger("princexmlserver")
 
 
 def _now_formatted():
-    return datetime.now().strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+    return datetime.now(timezone.utc).isoformat(timespec='milliseconds')
+
+
+def _probe_component(probe):
+    start = time.perf_counter()
+    try:
+        probe()
+    except Exception as exc:
+        logger.exception('readiness dependency probe failed')
+        return {
+            'ok': False,
+            'latency_ms': round((time.perf_counter() - start) * 1000, 2),
+            'error': type(exc).__name__,
+        }
+
+    return {
+        'ok': True,
+        'latency_ms': round((time.perf_counter() - start) * 1000, 2),
+        'error': None,
+    }
+
+
+def _probe_prince():
+    binary = prince._findbinary()
+    if binary is None:
+        raise FileNotFoundError('Prince binary is unavailable')
+    subprocess.run(
+        [binary, '--version'],
+        check=True,
+        capture_output=True,
+        timeout=3,
+    )
+
+
+def _missing_database():
+    raise RuntimeError('database is not configured')
 
 
 def _server_status():
@@ -99,6 +137,27 @@ def ready(req):
     return Response(**server_status)
 
 
+@view_config(route_name='healthz')
+def healthz(req):
+    return Response(json_body={'ok': True})
+
+
+@view_config(route_name='readyz', permission='view')
+def readyz(req):
+    db = req.registry.settings.get('db')
+    components = {
+        'prince': _probe_component(_probe_prince),
+        'database': _probe_component(
+            db.probe if db is not None else _missing_database
+        ),
+    }
+    ok = all(component['ok'] for component in components.values())
+    return Response(
+        json_body={'ok': ok, 'components': components},
+        status=200 if ok else 503,
+    )
+
+
 @view_config(route_name='home', renderer='templates/index.pt', permission='view')
 def home(req):
     db = req.registry.settings.get("db", None)
@@ -110,6 +169,7 @@ def home(req):
     view_data = {
         'stat_rows': [],
         'earliest_stat_date': earliest_stat_date,
+        'prince_version': prince.version,
         'server_status': _server_status(),
     }
     conversion_stat_tags = json.loads(db.get('conversion_stat_tags', '["all"]'))
@@ -152,17 +212,36 @@ def convert(req):
             'uuid': str,
         }
     """
-    # this try/except will not throw an error if posted data is not a json string
-    # maybe we really want to let this throw the exception instead, and let castle
-    # catch and log it, which it's already set up to do
     try:
-        data = req.json
+        data = ConvertRequest.model_validate(req.json)
     except json.decoder.JSONDecodeError:
-        logger.error('problem decoding json', exc_info=True)
-        raise HTTPBadRequest("not valid JSON")
-    css = data.get('css', [])
-    xml = data.get('xml', '')
-    additional_args = data.get('additional_args', {})
+        logger.info('rejected malformed JSON conversion request')
+        raise HTTPBadRequest(json_body={
+            "error": "invalid conversion request",
+            "details": [{
+                "field": "body",
+                "message": "Request body must be valid JSON",
+                "type": "json_invalid",
+            }],
+        }) from None
+    except ValidationError as exc:
+        details = [
+            {
+                "field": ".".join(str(part) for part in error["loc"]),
+                "message": error["msg"],
+                "type": error["type"],
+            }
+            for error in exc.errors(include_input=False, include_url=False)
+        ]
+        logger.info('rejected invalid conversion request: %s', details)
+        raise HTTPBadRequest(json_body={
+            "error": "invalid conversion request",
+            "details": details,
+        }) from None
+
+    css = data.css
+    xml = data.xml
+    additional_args = data.additional_args.model_dump()
     if req.registry.settings.get('keep_stats', False):
         pdf = _stats(req, prince.create_pdf, xml, css, additional_args)
     else:
@@ -171,4 +250,3 @@ def convert(req):
     resp = Response(content_type='application/pdf')
     resp.app_iter = BytesIO(pdf)
     return resp
-

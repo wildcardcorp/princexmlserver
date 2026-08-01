@@ -90,3 +90,24 @@ class Database(object):
     def put(self, name, value):
         db = self._open('c')
         db[name] = json.dumps(value)
+
+    def probe(self):
+        """Perform a read-only connection check against the configured backend."""
+        if self.use_redis:
+            if not REDIS_AVAILABLE:
+                raise ConnectionError("Redis support is not installed")
+            connection = redis.from_url(
+                self.redis_url,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+            )
+            try:
+                if not connection.ping():
+                    raise ConnectionError("Redis did not respond to PING")
+            finally:
+                connection.close()
+        else:
+            database = self._open('c')
+            database.close()
+
+        return True

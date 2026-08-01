@@ -4,7 +4,11 @@ PrinceXML Server
 1.0.2 (unreleased)
 ------------------
 
-- Nothing changed yet.
+- move the production image to UBI 10, Python 3.12, and Prince 16.2
+- replace setuptools and pip-tools packaging with pyproject.toml, uv, and uv.lock
+- validate conversion requests with strict Pydantic v2 models
+- add dependency-aware health and readiness endpoints
+- update container tooling, tests, documentation, and CodeQL Actions
 
 
 1.0.1 (2023-03-30)

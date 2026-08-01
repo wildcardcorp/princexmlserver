@@ -41,14 +41,9 @@
         class="p-2"
       />
       <img
-        src="../static/Prince15-logo.png"
-        alt="PrinceXML version 15 icon"
-        class="me-auto p-2"
-      />
-      <img
         src="../static/wildcard-logo.png"
         alt="Wildcardcorp icon"
-        class="p-2"
+        class="ms-auto p-2"
       />
     </div>
   </nav>
@@ -56,7 +51,7 @@
   <div class="container">
     <div class="container-fluid">
 
-      <h1>Wildcard Prince XML Server (v15.1)</h1>
+      <h1>Wildcard Prince XML Server (v${prince_version})</h1>
       <p>
         <b>Status:</b>
         <b class="${server_status['class']}">

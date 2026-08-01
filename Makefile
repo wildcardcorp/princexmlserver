@@ -1,26 +1,28 @@
+CONTAINER_ENGINE ?= podman
+IMAGE ?= localhost/princexmlserver:dev
+TEST_IMAGE ?= localhost/princexmlserver:tests
+
 .PHONY: help
 help:
-	@echo "available targets -->\n"
-	@cat Makefile | grep ".PHONY" | python3 -c 'import sys; sys.stdout.write("".join(list(map(lambda line: line.replace(".PHONY"+": ", "") if (".PHONY"+": ") in line else "", sys.stdin))))'
+	@echo "Targets: lock build test start stop"
 
+.PHONY: lock
+lock:
+	uv lock --upgrade
 
 .PHONY: build
 build:
-	docker build --platform=linux/amd64 -f Dockerfile . -t princexmlserver:dev
-	docker build --platform=linux/amd64 -f Dockerfile.tests . -t princexmlserver:tests
+	$(CONTAINER_ENGINE) build --platform=linux/amd64 -f Containerfile --target production -t $(IMAGE) .
 
 .PHONY: test
-test: build
-	docker run -it --rm --platform=linux/amd64 princexmlserver:tests
+test:
+	$(CONTAINER_ENGINE) build --platform=linux/amd64 -f Containerfile --target test -t $(TEST_IMAGE) .
+	$(CONTAINER_ENGINE) run --rm --platform=linux/amd64 $(TEST_IMAGE)
 
-.PHONY: quicktest
-quicktest:
-	docker run -it --rm --platform=linux/amd64 -v $$(pwd):/usr/src/app/ princexmlserver:tests pytest --cov=princexmlserver
+.PHONY: start
+start: build
+	$(CONTAINER_ENGINE) run -d --rm --platform=linux/amd64 --name=princexmlserver -p 6543:6543 $(IMAGE)
 
-.PHONY: start-redis
-start-redis:
-	docker run -d -it --rm --platform=linux/amd64 --name=redis redis:latest
-
-.PHONY: start-princexmlserver
-start-princexmlserver: build
-	docker run -d -it --rm --platform=linux/amd64 --name=princexmlserver -p 6543:6543 princexmlserver:dev pserve /usr/src/app/docker.ini use_redis=true redis_host=redis
+.PHONY: stop
+stop:
+	$(CONTAINER_ENGINE) stop princexmlserver

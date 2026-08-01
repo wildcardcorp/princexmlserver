@@ -32,7 +32,9 @@ class PrinceSubProcess(object):
             raise IOError(f'Unable to find {self.bin_name} binary')
         logging.info(f"selected `{self.binary}`")
         proc = subprocess.run([self.binary, "--version"], capture_output=True)
-        logging.info(proc.stdout.decode('utf-8').replace("\\n", "\n"))
+        version_output = proc.stdout.decode('utf-8').replace("\\n", "\n")
+        self.version = version_output.splitlines()[0].split(maxsplit=1)[1]
+        logging.info(version_output)
 
     def _findbinary(self):
         if 'PRINCE' in os.environ:
@@ -74,7 +76,9 @@ and output:
         logger.info(f'Finished Running Command `{formatted_command}`')
         return output
 
-    def create_pdf(self, html, css, additional_args={}):
+    def create_pdf(self, html, css, additional_args=None):
+        if additional_args is None:
+            additional_args = {}
         doctype = additional_args.get('doctype', 'html')
         pdf_profile = additional_args.get('pdf_profile', 'PDF/UA-1')
         pdf_lang = additional_args.get('pdf_lang', 'en')
